@@ -131,16 +131,21 @@ policies:
 - `latest-policy: claim` (default) — the new release claims GitHub `latest`, as
   release-please does today.
 - `latest-policy: hold` — the workflow publishes the release but restores the
-  previous `latest` pointer, so only a separate promote workflow (e.g.
-  `shared-adopt-prod` + `shared-enforce-latest`) ever moves it forward. Enabling
-  `hold` requires a release-bot public key in the caller repo (`latest-gpg-key`,
-  default `.github/release-bot-gpg.pub`); the tag signature is verified before
-  the pointer is touched.
+  release that actually held `latest` before the run (the GitHub `isLatest`
+  pointer, not the most recently published release), so only a separate promote
+  workflow (e.g. `shared-adopt-prod` + `shared-enforce-latest`) ever moves it
+  forward. Enabling `hold` requires a release-bot public key in the caller repo
+  (`latest-gpg-key`, default `.github/release-bot-gpg.pub`); the tag signature
+  is verified before the pointer is touched.
 
 Because `make_latest=false` stores no pointer (the API falls back to the newest
 release), `hold` publishes the release and then re-asserts the previous pointer
-with a single PATCH, and reads the result back. A re-run is safe: the snapshot
-excludes the tag this push cut.
+with a single PATCH, and reads the result back. `capture` runs before `sign-tag`
+so the pointer is read before the signed-tag force-push publishes the draft and
+GitHub hands it `latest`. A re-run is safe while `latest` still sits on the
+promoted release; if a human has already promoted the tag this push cut,
+finalize fails closed instead of guessing a pointer to restore. If no other release held `latest` at capture
+time, finalize fails closed rather than guessing.
 
 ### Service Promote (ArgoCD sync)
 
@@ -304,7 +309,10 @@ GitOps registry. Two ways to use it:
   (`publish: true`, `make_latest=false`), re-asserts the previous pointer, and
   verifies it — the reusable form of `shared-release-flow.yml`'s
   `latest-policy: hold`. Only a promote workflow (Enforce Latest) then ever moves
-  the pointer forward.
+  the pointer forward. Set `previous-tag` to the release that held `latest`
+  before the cut; without it, the target is the newest published full release
+  other than the tag, which can advance `latest` by one cut when the pointer was
+  deliberately held back.
 
 ```yaml
 jobs:

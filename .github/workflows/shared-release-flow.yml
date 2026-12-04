@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       latest-policy:
-        description: "How the GitHub 'latest' pointer is treated: 'claim' lets the new release claim it; 'hold' publishes without claiming and restores the previous pointer, so only a separate promote workflow ever moves it forward"
+        description: "How the GitHub 'latest' pointer is treated: 'claim' lets the new release claim it; 'hold' publishes without claiming and restores the release that held latest before the run, so only a separate promote workflow ever moves it forward"
         type: string
         default: "claim"
       latest-gpg-key:
@@ -76,10 +76,13 @@ jobs:
           config-file: ${{ inputs.config-file }}
           manifest-file: ${{ inputs.manifest-file }}
 
+  # Under 'hold', capture must run first: force-pushing the signed tag
+  # publishes the draft, and a published release takes `latest` by default.
+  # `!cancelled()` keeps this job active under 'claim', where capture is skipped.
   sign-tag:
     name: Sign release tag
-    needs: release
-    if: ${{ needs.release.outputs.releases_created == 'true' }}
+    needs: [release, capture]
+    if: ${{ !cancelled() && needs.release.outputs.releases_created == 'true' && needs.capture.result != 'failure' }}
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -189,20 +192,23 @@ jobs:
           # Never fatal: an empty snapshot is a legitimate first release, and
           # `finalize` decides what to do when the hint is missing.
           if ! RELEASES="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 100 \
-            --json tagName,isDraft,isPrerelease,publishedAt 2>&1)"; then
+            --json tagName,isDraft,isPrerelease,isLatest 2>&1)"; then
             echo "::warning::could not list releases: ${RELEASES}"
             echo "previous=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Excluding the tag this push cut is what makes the snapshot correct on
-          # a re-run: whether the list is read before or after the release-please
-          # release exists, the answer is the release that was latest before it.
-          # Sorted by publishedAt rather than the derived isLatest field.
+          # Preserve the release that ACTUALLY holds `latest` (the one a human
+          # promoted/adopted), not the most recently published one. Picking by
+          # publishedAt would advance `latest` to the previous cut on every
+          # release (e.g. 2.0.0 latest + cut 2.0.1 -> keep 2.0.0, but + cut
+          # 2.0.2 would wrongly pick 2.0.1). Excluding NEW_TAG makes the
+          # snapshot correct on a re-run and when the new release transiently
+          # claimed `latest`.
           PREVIOUS="$(printf '%s' "$RELEASES" | jq -r --arg tag "$NEW_TAG" '
-            [ .[] | select(.isDraft == false and .isPrerelease == false and .tagName != $tag) ]
-            | sort_by(.publishedAt) | reverse | .[0].tagName // empty')"
+            [ .[] | select(.isDraft == false and .isPrerelease == false and .isLatest == true and .tagName != $tag) ]
+            | .[0].tagName // empty')"
           if [ -z "$PREVIOUS" ]; then
-            echo "::notice::no published release besides ${NEW_TAG}; nothing to snapshot"
+            echo "::notice::no published release holding latest besides ${NEW_TAG}; nothing to snapshot"
           else
             echo "::notice::previous latest: ${PREVIOUS}"
           fi
@@ -210,8 +216,8 @@ jobs:
 
   finalize:
     name: Finalize release (publish, hold off latest)
-    needs: [release, capture]
-    if: ${{ inputs.latest-policy == 'hold' && needs.release.outputs.releases_created == 'true' }}
+    needs: [release, capture, sign-tag]
+    if: ${{ !cancelled() && inputs.latest-policy == 'hold' && needs.release.outputs.releases_created == 'true' && needs.capture.result != 'failure' && needs['sign-tag'].result != 'failure' }}
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -317,12 +323,14 @@ jobs:
           echo "::notice::${TAG} published and held off latest"
 
           if [ -z "$PREVIOUS" ]; then
-            # Empty is legitimate only on the first release; if any other full
-            # release exists the capture failed and this is an error.
+            # Empty is legitimate only on the first release. With other full
+            # releases present, no release held the pointer at capture time (or
+            # it was ${TAG}); guessing by publishedAt would move `latest`
+            # forward, so fail closed and let a human restore the pointer.
             OTHERS="$(gh api "${RELEASES}?per_page=100" --jq \
               "[.[] | select(.tag_name != \"${TAG}\" and .draft == false and .prerelease == false)] | length")"
             if [ "$OTHERS" != "0" ]; then
-              echo "::error::no previous latest was captured, but ${OTHERS} published release(s) exist"
+              echo "::error::no designated latest was captured, but ${OTHERS} published release(s) exist; restore the intended latest manually before re-running"
               exit 1
             fi
             echo "::notice::${TAG} is the first release; there is no previous latest to restore"
