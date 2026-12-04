@@ -123,7 +123,7 @@ jobs:
 
       - name: Sync ArgoCD app
         if: ${{ !inputs.dry-run }}
-        uses: sca-templates/CI-CD-Templates/.github/actions/argocd-app-sync@47b9f3cb040adb8095585511a78c0f3a15079489 # v3.3.1
+        uses: sca-templates/CI-CD-Templates/.github/actions/argocd-app-sync@684819efa838ed7f653723f9f58ed18c48697b37 # v3.5.0
         with:
           server: ${{ secrets.ARGOCD_SERVER || vars.ARGOCD_SERVER }}
           token: ${{ secrets.ARGOCD_TOKEN }}
@@ -160,7 +160,7 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ${{ vars.CONTAINER_REGISTRY || 'ghcr.io' }}
           username: ${{ github.actor }}
