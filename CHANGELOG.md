@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.5.2](https://github.com/sca-templates/CI-CD-Templates/compare/v3.5.1...v3.5.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **ci:** snapshot latest before release-please publishes ([#87](https://github.com/sca-templates/CI-CD-Templates/issues/87)) ([b98d20b](https://github.com/sca-templates/CI-CD-Templates/commit/b98d20ba47180680b420b0ac58b813335be49dc5))
+
 ## [3.5.1](https://github.com/sca-templates/CI-CD-Templates/compare/v3.5.0...v3.5.1) (2026-12-04)
 
 
