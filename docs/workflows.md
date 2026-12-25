@@ -140,12 +140,13 @@ policies:
 
 Because `make_latest=false` stores no pointer (the API falls back to the newest
 release), `hold` publishes the release and then re-asserts the previous pointer
-with a single PATCH, and reads the result back. `capture` runs before `sign-tag`
-so the pointer is read before the signed-tag force-push publishes the draft and
-GitHub hands it `latest`. A re-run is safe while `latest` still sits on the
-promoted release; if a human has already promoted the tag this push cut,
-finalize fails closed instead of guessing a pointer to restore. If no other release held `latest` at capture
-time, finalize fails closed rather than guessing.
+with a single PATCH, and reads the result back. The snapshot is the first step
+of `release`, before `release-please` publishes the new release and GitHub hands
+it `latest`; reading `isLatest` afterwards would be a race. A re-run is safe
+while `latest` still sits on the promoted release; if a human has already
+promoted the tag this push cut, finalize fails closed rather than guessing a
+pointer to restore. If no release held `latest` at capture time, finalize fails
+closed rather than guessing.
 
 ### Service Promote (ArgoCD sync)
 

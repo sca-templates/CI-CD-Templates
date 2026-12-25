@@ -57,6 +57,7 @@ jobs:
       releases_created: ${{ steps.release.outputs.releases_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       pr: ${{ steps.release.outputs.pr }}
+      previous_latest: ${{ steps.capture-previous.outputs.previous }}
     steps:
       - name: Mint release-bot token
         id: app-token
@@ -67,6 +68,33 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
 
+      - name: Capture previous latest
+        id: capture-previous
+        if: ${{ inputs.latest-policy == 'hold' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -uo pipefail
+          # Read before release-please publishes: a newly published release
+          # claims `latest` and clears the previous designation, so reading
+          # `isLatest` afterwards is a race. Never fatal: an empty snapshot is
+          # legitimate on the first release, and `finalize` decides what it means.
+          if ! RELEASES="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 100 \
+            --json tagName,isDraft,isPrerelease,isLatest 2>&1)"; then
+            echo "::warning::could not list releases: ${RELEASES}"
+            echo "previous=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PREVIOUS="$(printf '%s' "$RELEASES" | jq -r '
+            [ .[] | select(.isDraft == false and .isPrerelease == false and .isLatest == true) ]
+            | .[0].tagName // empty')"
+          if [ -z "$PREVIOUS" ]; then
+            echo "::notice::no release holds latest; nothing to snapshot"
+          else
+            echo "::notice::previous latest: ${PREVIOUS}"
+          fi
+          echo "previous=${PREVIOUS}" >> "$GITHUB_OUTPUT"
+
       - name: Run release-please
         id: release
         uses: google-github-actions/release-please-action@e4dc86ba9405554aeba3c6bb2d169500e7d3b4ee # v4.1.1
@@ -76,13 +104,12 @@ jobs:
           config-file: ${{ inputs.config-file }}
           manifest-file: ${{ inputs.manifest-file }}
 
-  # Under 'hold', capture must run first: force-pushing the signed tag
-  # publishes the draft, and a published release takes `latest` by default.
-  # `!cancelled()` keeps this job active under 'claim', where capture is skipped.
+  # Under 'hold', `release` snapshots the previous `latest` before
+  # release-please publishes the new release (which claims `latest` by default).
   sign-tag:
     name: Sign release tag
-    needs: [release, capture]
-    if: ${{ !cancelled() && needs.release.outputs.releases_created == 'true' && needs.capture.result != 'failure' }}
+    needs: release
+    if: ${{ needs.release.outputs.releases_created == 'true' }}
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -162,62 +189,11 @@ jobs:
   # separate promote workflow remains the only thing that moves the pointer.
   # `make_latest=false` stores no pointer (the API then falls back to the newest
   # release), so holding requires publishing the release and then re-asserting
-  # the previous pointer explicitly. Both jobs are inert under 'claim'.
-  capture:
-    name: Capture previous latest
-    needs: release
-    if: ${{ inputs.latest-policy == 'hold' && needs.release.outputs.releases_created == 'true' }}
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
-    permissions:
-      contents: read
-    outputs:
-      previous: ${{ steps.pick.outputs.previous }}
-    steps:
-      - name: Mint release-bot token
-        id: app-token
-        uses: sca-templates/CI-CD-Templates/.github/actions/mint-app-token@684819efa838ed7f653723f9f58ed18c48697b37 # v3.5.0
-        with:
-          client-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-
-      - name: Snapshot the latest release other than the one just cut
-        id: pick
-        env:
-          NEW_TAG: ${{ needs.release.outputs.tag_name }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -uo pipefail
-          # Never fatal: an empty snapshot is a legitimate first release, and
-          # `finalize` decides what to do when the hint is missing.
-          if ! RELEASES="$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 100 \
-            --json tagName,isDraft,isPrerelease,isLatest 2>&1)"; then
-            echo "::warning::could not list releases: ${RELEASES}"
-            echo "previous=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Preserve the release that ACTUALLY holds `latest` (the one a human
-          # promoted/adopted), not the most recently published one. Picking by
-          # publishedAt would advance `latest` to the previous cut on every
-          # release (e.g. 2.0.0 latest + cut 2.0.1 -> keep 2.0.0, but + cut
-          # 2.0.2 would wrongly pick 2.0.1). Excluding NEW_TAG makes the
-          # snapshot correct on a re-run and when the new release transiently
-          # claimed `latest`.
-          PREVIOUS="$(printf '%s' "$RELEASES" | jq -r --arg tag "$NEW_TAG" '
-            [ .[] | select(.isDraft == false and .isPrerelease == false and .isLatest == true and .tagName != $tag) ]
-            | .[0].tagName // empty')"
-          if [ -z "$PREVIOUS" ]; then
-            echo "::notice::no published release holding latest besides ${NEW_TAG}; nothing to snapshot"
-          else
-            echo "::notice::previous latest: ${PREVIOUS}"
-          fi
-          echo "previous=${PREVIOUS}" >> "$GITHUB_OUTPUT"
-
+  # the previous pointer explicitly. Both steps are inert under 'claim'.
   finalize:
     name: Finalize release (publish, hold off latest)
-    needs: [release, capture, sign-tag]
-    if: ${{ !cancelled() && inputs.latest-policy == 'hold' && needs.release.outputs.releases_created == 'true' && needs.capture.result != 'failure' && needs['sign-tag'].result != 'failure' }}
+    needs: [release, sign-tag]
+    if: ${{ !cancelled() && inputs.latest-policy == 'hold' && needs.release.outputs.releases_created == 'true' && needs['sign-tag'].result != 'failure' }}
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -299,7 +275,7 @@ jobs:
           TAG: ${{ steps.resolve.outputs.tag }}
           ID: ${{ steps.resolve.outputs.id }}
           PRERELEASE: ${{ steps.resolve.outputs.prerelease }}
-          PREVIOUS: ${{ needs.capture.outputs.previous }}
+          PREVIOUS: ${{ needs.release.outputs.previous_latest }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
@@ -321,6 +297,13 @@ jobs:
           gh api --method PATCH "${RELEASES}/${ID}" \
             --input - <<< '{"draft": false, "make_latest": "false"}' >/dev/null
           echo "::notice::${TAG} published and held off latest"
+
+          # A re-dispatch can snapshot the release this push cut; never
+          # re-designate it, and let the fail-closed guard ask for a restore.
+          if [ "$PREVIOUS" = "$TAG" ]; then
+            echo "::notice::captured latest is ${TAG} itself; ignoring stale snapshot"
+            PREVIOUS=""
+          fi
 
           if [ -z "$PREVIOUS" ]; then
             # Empty is legitimate only on the first release. With other full
